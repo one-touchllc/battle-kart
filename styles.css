@@ -1,0 +1,687 @@
+import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import * as THREE from 'three';
+import { useGameStore } from '../store';
+import socket from '../socket';
+
+// Arena configs
+const ARENA_CONFIGS = {
+  'Volcano Valley': { skyColor: '#1a0a05', groundColor: '#3d1505', ambientColor: '#ff4400', fogColor: '#2a1008', fogDensity: 0.02 },
+  'Ice Fortress': { skyColor: '#0a1525', groundColor: '#1a3a5a', ambientColor: '#88ccff', fogColor: '#1a2a3a', fogDensity: 0.015 },
+  'Desert Storm': { skyColor: '#1a1205', groundColor: '#5a3a10', ambientColor: '#ffaa44', fogColor: '#3a2a10', fogDensity: 0.018 },
+  'Neon City': { skyColor: '#050010', groundColor: '#0a0520', ambientColor: '#ff00ff', fogColor: '#080010', fogDensity: 0.012 },
+  'Forest Ruins': { skyColor: '#050e05', groundColor: '#1a3a10', ambientColor: '#44ff88', fogColor: '#0a1a0a', fogDensity: 0.02 },
+  'Ocean Drift': { skyColor: '#050a20', groundColor: '#0a1540', ambientColor: '#00aaff', fogColor: '#050f25', fogDensity: 0.015 },
+};
+
+const WEAPON_ICONS = {
+  'Missile': '🚀', 'Shield': '🛡️', 'Speed Boost': '⚡', 'Mine': '💣',
+  'Laser': '🔴', 'EMP': '💥', 'Rocket Launcher': '🎯', 'Freeze Ray': '❄️'
+};
+
+function Arena({ arenaName }) {
+  const cfg = ARENA_CONFIGS[arenaName] || ARENA_CONFIGS['Volcano Valley'];
+  const { scene } = useThree();
+
+  useEffect(() => {
+    scene.background = new THREE.Color(cfg.skyColor);
+    scene.fog = new THREE.FogExp2(new THREE.Color(cfg.fogColor), cfg.fogDensity);
+    return () => { scene.fog = null; };
+  }, [arenaName]);
+
+  return (
+    <group>
+      {/* Ground */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
+        <planeGeometry args={[200, 200, 40, 40]} />
+        <meshStandardMaterial color={cfg.groundColor} roughness={0.9} metalness={0.1} />
+      </mesh>
+      {/* Ground grid */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 0]}>
+        <planeGeometry args={[200, 200]} />
+        <meshBasicMaterial color={cfg.ambientColor} transparent opacity={0.05} wireframe />
+      </mesh>
+      {/* Boundary walls */}
+      {[
+        [0, 3, -50, 100, 6, 2],
+        [0, 3, 50, 100, 6, 2],
+        [-50, 3, 0, 2, 6, 100],
+        [50, 3, 0, 2, 6, 100],
+      ].map(([x, y, z, w, h, d], i) => (
+        <mesh key={i} position={[x, y, z]} castShadow receiveShadow>
+          <boxGeometry args={[w, h, d]} />
+          <meshStandardMaterial color="#222" metalness={0.5} roughness={0.5} />
+        </mesh>
+      ))}
+      {/* Obstacles */}
+      {[
+        [10, 1, 10], [-10, 1, -10], [20, 1, -20], [-20, 1, 20],
+        [0, 1, 25], [0, 1, -25], [25, 1, 0], [-25, 1, 0],
+        [15, 1, -15], [-15, 1, 15],
+      ].map(([x, y, z], i) => (
+        <mesh key={i} position={[x, y, z]} castShadow>
+          <boxGeometry args={[4, 2, 4]} />
+          <meshStandardMaterial color={cfg.ambientColor} metalness={0.6} roughness={0.3} emissive={cfg.ambientColor} emissiveIntensity={0.1} />
+        </mesh>
+      ))}
+      {/* Ramps */}
+      {[[8, 0.5, -30], [-8, 0.5, 30]].map(([x, y, z], i) => (
+        <mesh key={`ramp-${i}`} position={[x, y, z]} rotation={[i % 2 === 0 ? -0.2 : 0.2, 0, 0]} castShadow>
+          <boxGeometry args={[8, 1, 12]} />
+          <meshStandardMaterial color="#555" roughness={0.6} />
+        </mesh>
+      ))}
+      {/* Lights */}
+      <ambientLight intensity={0.4} color={cfg.ambientColor} />
+      <directionalLight position={[20, 30, 20]} intensity={1.5} castShadow shadow-mapSize={[2048, 2048]} />
+      <pointLight position={[0, 10, 0]} intensity={1} color={cfg.ambientColor} />
+      {[-30, 30].map((x, i) => (
+        <pointLight key={i} position={[x, 8, 0]} intensity={0.5} color={cfg.ambientColor} />
+      ))}
+    </group>
+  );
+}
+
+function PlayerKart({ player, isMe, position, rotation }) {
+  const meshRef = useRef();
+  const { color = 'orange' } = player.customization || {};
+  const COLORS = {
+    orange: '#ff8c00', blue: '#1e6fff', red: '#ff2244', green: '#00e676',
+    purple: '#9c27b0', yellow: '#ffd700', black: '#1a1a1a', white: '#f0f0f0',
+    pink: '#ff69b4', cyan: '#00bcd4',
+  };
+  const kartColor = COLORS[color] || '#ff8c00';
+
+  useFrame(() => {
+    if (meshRef.current && position) {
+      meshRef.current.position.lerp(
+        new THREE.Vector3(position.x, position.y, position.z), 0.15
+      );
+      if (rotation) {
+        meshRef.current.rotation.y = rotation.y;
+      }
+    }
+  });
+
+  return (
+    <group ref={meshRef} position={[position?.x || 0, position?.y || 0.5, position?.z || 0]}>
+      {/* Kart body */}
+      <mesh position={[0, 0.3, 0]} castShadow>
+        <boxGeometry args={[1.4, 0.4, 2.0]} />
+        <meshStandardMaterial color={kartColor} metalness={0.6} roughness={0.3} emissive={isMe ? kartColor : '#000'} emissiveIntensity={isMe ? 0.15 : 0} />
+      </mesh>
+      <mesh position={[0, 0.15, 0.9]} castShadow>
+        <boxGeometry args={[1.1, 0.3, 0.3]} />
+        <meshStandardMaterial color={kartColor} metalness={0.6} roughness={0.3} />
+      </mesh>
+      <mesh position={[0, 0.55, -0.1]} castShadow>
+        <boxGeometry args={[0.9, 0.25, 1.0]} />
+        <meshStandardMaterial color="#222" />
+      </mesh>
+      {/* Wheels */}
+      {[[-0.75, 0, 0.65], [0.75, 0, 0.65], [-0.75, 0, -0.65], [0.75, 0, -0.65]].map(([x, y, z], i) => (
+        <mesh key={i} position={[x, y, z]} rotation={[0, 0, Math.PI / 2]} castShadow>
+          <cylinderGeometry args={[0.28, 0.28, 0.2, 12]} />
+          <meshStandardMaterial color="#111" roughness={0.9} />
+        </mesh>
+      ))}
+      {/* Character */}
+      <mesh position={[0, 0.85, 0]} castShadow>
+        <sphereGeometry args={[0.22, 10, 10]} />
+        <meshStandardMaterial color="#f0a050" roughness={0.7} />
+      </mesh>
+      {/* Health bar above kart */}
+      {!isMe && (
+        <group position={[0, 1.6, 0]}>
+          <mesh>
+            <boxGeometry args={[1.2, 0.12, 0.05]} />
+            <meshBasicMaterial color="#333" />
+          </mesh>
+          <mesh position={[-(0.6 - (player.health / 100) * 0.6), 0, 0.01]}>
+            <boxGeometry args={[(player.health / 100) * 1.2, 0.1, 0.05]} />
+            <meshBasicMaterial color={player.health > 60 ? '#00e676' : player.health > 30 ? '#ffaa00' : '#ff4444'} />
+          </mesh>
+        </group>
+      )}
+      {/* Glow if me */}
+      {isMe && (
+        <pointLight position={[0, 1, 0]} intensity={0.5} color={kartColor} distance={3} />
+      )}
+    </group>
+  );
+}
+
+function ItemBox({ position, type, id, onCollect }) {
+  const meshRef = useRef();
+  useFrame((state) => {
+    if (meshRef.current) {
+      meshRef.current.rotation.y += 0.02;
+      meshRef.current.position.y = position.y + Math.sin(state.clock.elapsedTime * 2 + id.charCodeAt(0)) * 0.1;
+    }
+  });
+  return (
+    <group ref={meshRef} position={[position.x, position.y, position.z]}>
+      <mesh castShadow onClick={() => onCollect(id)}>
+        <boxGeometry args={[0.7, 0.7, 0.7]} />
+        <meshStandardMaterial color="#ffd700" metalness={0.9} emissive="#ffaa00" emissiveIntensity={0.4} />
+      </mesh>
+      <pointLight position={[0, 0, 0]} intensity={0.3} color="#ffd700" distance={3} />
+    </group>
+  );
+}
+
+function Projectile({ position, type }) {
+  const meshRef = useRef();
+  const colors = { Missile: '#ff4444', Laser: '#ff0000', Mine: '#333', 'Freeze Ray': '#88ccff', default: '#ffaa00' };
+  const col = colors[type] || colors.default;
+  useFrame(() => {
+    if (meshRef.current) meshRef.current.rotation.z += 0.1;
+  });
+  return (
+    <mesh ref={meshRef} position={[position.x, position.y, position.z]}>
+      <sphereGeometry args={[0.2, 8, 8]} />
+      <meshStandardMaterial color={col} emissive={col} emissiveIntensity={0.8} />
+      <pointLight intensity={0.5} color={col} distance={3} />
+    </mesh>
+  );
+}
+
+export default function GameScreen() {
+  const { currentGame, gameTimer, roundOverResults, user, setScreen, setLobby } = useGameStore();
+  const [playerPositions, setPlayerPositions] = useState({});
+  const [playerHealths, setPlayerHealths] = useState({});
+  const [items, setItems] = useState(currentGame?.items || []);
+  const [projectiles, setProjectiles] = useState([]);
+  const [myWeapon, setMyWeapon] = useState(null);
+  const [myHealth, setMyHealth] = useState(100);
+  const [kills, setKills] = useState(0);
+  const [showRoundOver, setShowRoundOver] = useState(false);
+  const [roundOverTimer, setRoundOverTimer] = useState(null);
+  const [showResults, setShowResults] = useState(false);
+  const keysRef = useRef({});
+  const myPositionRef = useRef({ x: 0, y: 0.5, z: 0 });
+  const myRotationRef = useRef({ x: 0, y: 0, z: 0 });
+  const myVelocityRef = useRef({ x: 0, y: 0, z: 0 });
+  const gameLoopRef = useRef(null);
+  const lastUpdateRef = useRef(Date.now());
+
+  const myPlayer = currentGame?.players?.find(p => p.uid === user?.uid);
+
+  // Initialize positions
+  useEffect(() => {
+    if (!currentGame) return;
+    const initialPos = {};
+    const initialHealth = {};
+    currentGame.players.forEach(p => {
+      initialPos[p.uid] = p.position;
+      initialHealth[p.uid] = 100;
+    });
+    setPlayerPositions(initialPos);
+    setPlayerHealths(initialHealth);
+    if (myPlayer) {
+      myPositionRef.current = myPlayer.position;
+    }
+  }, [currentGame?.id]);
+
+  // Game physics loop
+  useEffect(() => {
+    const loop = setInterval(() => {
+      const keys = keysRef.current;
+      const speed = keys['ShiftLeft'] || keys['ShiftRight'] ? 0.35 : 0.18;
+      let moved = false;
+
+      let dx = 0, dz = 0;
+      if (keys['ArrowUp'] || keys['KeyW']) { dz = -1; moved = true; }
+      if (keys['ArrowDown'] || keys['KeyS']) { dz = 1; moved = true; }
+      if (keys['ArrowLeft'] || keys['KeyA']) { dx = -1; moved = true; }
+      if (keys['ArrowRight'] || keys['KeyD']) { dx = 1; moved = true; }
+
+      if (moved) {
+        const angle = Math.atan2(dx, dz);
+        myRotationRef.current.y = angle;
+        myPositionRef.current.x = Math.max(-48, Math.min(48, myPositionRef.current.x + dx * speed));
+        myPositionRef.current.z = Math.max(-48, Math.min(48, myPositionRef.current.z + dz * speed));
+      }
+
+      const now = Date.now();
+      if (now - lastUpdateRef.current > 50) {
+        socket.emit('game:move', {
+          gameId: currentGame?.id,
+          position: { ...myPositionRef.current },
+          rotation: { ...myRotationRef.current },
+          velocity: { ...myVelocityRef.current }
+        });
+        lastUpdateRef.current = now;
+      }
+
+      setPlayerPositions(prev => ({
+        ...prev,
+        [user?.uid]: { ...myPositionRef.current }
+      }));
+    }, 16);
+    gameLoopRef.current = loop;
+    return () => clearInterval(loop);
+  }, [currentGame?.id, user?.uid]);
+
+  // Keyboard
+  useEffect(() => {
+    const down = (e) => { keysRef.current[e.code] = true; };
+    const up = (e) => { keysRef.current[e.code] = false; };
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    return () => {
+      window.removeEventListener('keydown', down);
+      window.removeEventListener('keyup', up);
+    };
+  }, []);
+
+  // Socket events
+  useEffect(() => {
+    socket.on('game:playerMoved', ({ uid, position, rotation }) => {
+      if (uid !== user?.uid) {
+        setPlayerPositions(prev => ({ ...prev, [uid]: position }));
+      }
+    });
+
+    socket.on('game:playerHit', ({ targetUID, attackerUID, damage, health }) => {
+      setPlayerHealths(prev => ({ ...prev, [targetUID]: health }));
+      if (targetUID === user?.uid) setMyHealth(health);
+    });
+
+    socket.on('game:playerKilled', ({ targetUID, killerUID, kills: k }) => {
+      if (killerUID === user?.uid) setKills(k);
+    });
+
+    socket.on('game:playerRespawned', ({ uid, position }) => {
+      if (uid === user?.uid) {
+        myPositionRef.current = position;
+        setMyHealth(100);
+      }
+      setPlayerPositions(prev => ({ ...prev, [uid]: position }));
+      setPlayerHealths(prev => ({ ...prev, [uid]: 100 }));
+    });
+
+    socket.on('game:projectileFired', ({ projectileId, uid, weaponType, targetPosition }) => {
+      const proj = { id: projectileId, uid, type: weaponType, position: targetPosition };
+      setProjectiles(prev => [...prev, proj]);
+      setTimeout(() => setProjectiles(prev => prev.filter(p => p.id !== projectileId)), 2000);
+    });
+
+    socket.on('game:itemCollected', ({ itemId }) => {
+      setItems(prev => prev.filter(item => item.id !== itemId));
+    });
+
+    socket.on('game:roundOver', ({ results }) => {
+      setShowRoundOver(true);
+      setTimeout(() => {
+        setShowRoundOver(false);
+        setShowResults(true);
+      }, 1500);
+    });
+
+    socket.on('lobby:returned', ({ lobby }) => {
+      setLobby(lobby);
+    });
+
+    return () => {
+      socket.off('game:playerMoved');
+      socket.off('game:playerHit');
+      socket.off('game:playerKilled');
+      socket.off('game:playerRespawned');
+      socket.off('game:projectileFired');
+      socket.off('game:itemCollected');
+      socket.off('game:roundOver');
+      socket.off('lobby:returned');
+    };
+  }, [user?.uid]);
+
+  const handleShoot = useCallback(() => {
+    if (!myWeapon || !currentGame) return;
+    const target = {
+      x: myPositionRef.current.x + Math.sin(myRotationRef.current.y) * 20,
+      y: myPositionRef.current.y,
+      z: myPositionRef.current.z + Math.cos(myRotationRef.current.y) * 20,
+    };
+    socket.emit('game:shoot', { gameId: currentGame.id, weaponType: myWeapon, targetPosition: target });
+  }, [myWeapon, currentGame]);
+
+  // Shoot on Space
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.code === 'Space') { e.preventDefault(); handleShoot(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [handleShoot]);
+
+  const handleCollectItem = (itemId) => {
+    const item = items.find(i => i.id === itemId);
+    if (item) {
+      setMyWeapon(item.type);
+      socket.emit('game:collectItem', { gameId: currentGame.id, itemId });
+    }
+  };
+
+  const handleHitPlayer = (targetUID) => {
+    if (targetUID === user?.uid) return;
+    socket.emit('game:hit', {
+      gameId: currentGame.id,
+      targetUID,
+      weaponType: myWeapon || 'Missile',
+      damage: 25
+    });
+  };
+
+  const formatTime = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  const timerColor = gameTimer <= 30 ? '#ff4444' : gameTimer <= 60 ? '#ffaa00' : '#5aafff';
+
+  if (!currentGame) return null;
+
+  const arenaName = currentGame.arena || 'Volcano Valley';
+  const arenaConfig = ARENA_CONFIGS[arenaName] || ARENA_CONFIGS['Volcano Valley'];
+
+  return (
+    <div style={{ width: '100vw', height: '100vh', position: 'relative', overflow: 'hidden' }}>
+      {/* 3D Game Canvas */}
+      <Canvas
+        camera={{ position: [0, 12, 20], fov: 60 }}
+        shadows
+        style={{ width: '100%', height: '100%', background: arenaConfig.skyColor }}
+      >
+        <Arena arenaName={arenaName} />
+
+        {/* Players */}
+        {currentGame.players.map(player => {
+          const pos = playerPositions[player.uid] || player.position;
+          const health = playerHealths[player.uid] ?? 100;
+          return (
+            <PlayerKart
+              key={player.uid}
+              player={{ ...player, health }}
+              isMe={player.uid === user?.uid}
+              position={pos}
+              rotation={player.uid === user?.uid ? myRotationRef.current : null}
+            />
+          );
+        })}
+
+        {/* Items */}
+        {items.filter(item => item.active).map(item => (
+          <ItemBox key={item.id} position={item.position} type={item.type} id={item.id} onCollect={handleCollectItem} />
+        ))}
+
+        {/* Projectiles */}
+        {projectiles.map(p => (
+          <Projectile key={p.id} position={p.position} type={p.type} />
+        ))}
+
+        {/* Camera follow */}
+        <CameraFollow targetRef={myPositionRef} />
+      </Canvas>
+
+      {/* HUD */}
+      <div style={{ position: 'absolute', top: 0, left: 0, right: 0, pointerEvents: 'none' }}>
+        {/* Top bar */}
+        <div style={{
+          display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+          padding: '10px 16px',
+          background: 'rgba(0,0,0,0.6)',
+          backdropFilter: 'blur(6px)',
+        }}>
+          {/* Kills */}
+          <div className="panel" style={{ padding: '6px 16px', display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span style={{ fontSize: 18 }}>⚔️</span>
+            <span style={{ fontFamily: 'var(--font-game)', fontSize: 22, color: '#ffd700' }}>{kills}</span>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>KILLS</span>
+          </div>
+
+          {/* Timer */}
+          <div style={{
+            fontFamily: 'var(--font-game)', fontSize: 36,
+            color: timerColor,
+            textShadow: `0 0 20px ${timerColor}`,
+            animation: gameTimer <= 10 ? 'starPulse 0.5s ease-in-out infinite' : 'none',
+          }}>
+            {formatTime(gameTimer)}
+          </div>
+
+          {/* Arena */}
+          <div className="panel" style={{ padding: '6px 16px', fontSize: 13, fontWeight: 700, color: '#5aafff' }}>
+            🌋 {arenaName}
+          </div>
+        </div>
+
+        {/* Leaderboard (top right) */}
+        <div style={{ position: 'absolute', top: 60, right: 12 }}>
+          <div className="panel" style={{ padding: '8px 12px', minWidth: 160 }}>
+            <div style={{ fontSize: 11, color: '#ffaa00', fontWeight: 800, marginBottom: 6, letterSpacing: 1 }}>LEADERBOARD</div>
+            {[...currentGame.players]
+              .map(p => ({ ...p, k: p.kills || 0 }))
+              .sort((a, b) => b.k - a.k)
+              .map((p, i) => (
+                <div key={p.uid} style={{
+                  display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                  padding: '3px 0', borderBottom: i < currentGame.players.length - 1 ? '1px solid rgba(255,255,255,0.05)' : 'none',
+                }}>
+                  <span style={{ fontSize: 12, color: p.uid === user?.uid ? '#5aafff' : 'white', fontWeight: p.uid === user?.uid ? 800 : 400 }}>
+                    {i + 1}. {p.username}
+                  </span>
+                  <span style={{ fontSize: 13, fontWeight: 800, color: '#ffd700' }}>{p.k || 0}</span>
+                </div>
+              ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom HUD */}
+      <div style={{
+        position: 'absolute', bottom: 0, left: 0, right: 0,
+        padding: '12px 16px',
+        display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end',
+        background: 'linear-gradient(transparent, rgba(0,0,0,0.8))',
+        pointerEvents: 'none',
+      }}>
+        {/* Health */}
+        <div className="panel" style={{ padding: '10px 16px', minWidth: 180, pointerEvents: 'auto' }}>
+          <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 700, marginBottom: 6 }}>HEALTH</div>
+          <div className="health-bar" style={{ height: 16, marginBottom: 4 }}>
+            <div className="health-fill" style={{
+              width: `${myHealth}%`,
+              background: myHealth > 60 ? '#00e676' : myHealth > 30 ? '#ffaa00' : '#ff4444',
+            }} />
+          </div>
+          <div style={{ fontFamily: 'var(--font-game)', fontSize: 18, color: myHealth > 60 ? '#00e676' : myHealth > 30 ? '#ffaa00' : '#ff4444' }}>
+            {myHealth} HP
+          </div>
+        </div>
+
+        {/* Controls */}
+        <div style={{ textAlign: 'center' }}>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginBottom: 6 }}>
+            {[['W', 'Up'], ['A', 'Left'], ['S', 'Down'], ['D', 'Right'], ['SPACE', 'Shoot']].map(([key, label]) => (
+              <div key={key} style={{
+                padding: '4px 8px', background: keysRef.current[`Key${key}`] || keysRef.current[`Arrow${label}`] || (key === 'SPACE' && keysRef.current['Space']) ? 'rgba(30,111,255,0.5)' : 'rgba(255,255,255,0.1)',
+                borderRadius: 6, fontSize: 11, fontWeight: 800,
+                border: '1px solid rgba(255,255,255,0.2)',
+                minWidth: 32, textAlign: 'center',
+              }}>
+                <div style={{ color: '#5aafff' }}>{key}</div>
+                <div style={{ color: '#888', fontSize: 9 }}>{label}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Weapon */}
+        <div className="panel" style={{ padding: '10px 16px', minWidth: 150, textAlign: 'right', pointerEvents: 'auto' }}>
+          <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 700, marginBottom: 4 }}>WEAPON</div>
+          {myWeapon ? (
+            <div>
+              <div style={{ fontSize: 28 }}>{WEAPON_ICONS[myWeapon] || '🔫'}</div>
+              <div style={{ fontSize: 13, fontWeight: 800, color: '#ffaa00' }}>{myWeapon}</div>
+              <button className="btn btn-orange btn-sm" style={{ marginTop: 6, pointerEvents: 'auto' }} onClick={handleShoot}>
+                🔥 FIRE
+              </button>
+            </div>
+          ) : (
+            <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+              Pick up<br />an item box!
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Mobile Controls */}
+      <MobileControls keysRef={keysRef} onShoot={handleShoot} />
+
+      {/* Round Over splash */}
+      {showRoundOver && (
+        <div style={{
+          position: 'fixed', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
+          zIndex: 500, pointerEvents: 'none',
+        }}>
+          <div style={{
+            fontFamily: 'var(--font-game)', fontSize: 'clamp(48px, 10vw, 100px)',
+            color: '#ffd700',
+            textShadow: '0 0 40px rgba(255,215,0,0.8), 0 6px 0 #885500',
+            animation: 'popIn 0.3s ease',
+            letterSpacing: 6,
+          }}>
+            ROUND OVER!
+          </div>
+        </div>
+      )}
+
+      {/* Results screen */}
+      {showResults && (
+        <ResultsScreen
+          results={currentGame.players.map(p => ({ ...p, kills: p.kills || 0 }))}
+          myUID={user?.uid}
+          onReturn={() => {
+            setShowResults(false);
+            setScreen('lobby');
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function CameraFollow({ targetRef }) {
+  const { camera } = useThree();
+  useFrame(() => {
+    if (!targetRef.current) return;
+    const target = targetRef.current;
+    camera.position.lerp(
+      new THREE.Vector3(target.x, target.y + 12, target.z + 18), 0.08
+    );
+    camera.lookAt(target.x, target.y + 1, target.z);
+  });
+  return null;
+}
+
+function MobileControls({ keysRef, onShoot }) {
+  const setKey = (code, val) => { keysRef.current[code] = val; };
+
+  return (
+    <div style={{
+      position: 'fixed', bottom: 80, left: 0, right: 0,
+      display: 'flex', justifyContent: 'space-between', padding: '0 16px',
+      pointerEvents: 'none',
+    }}>
+      {/* D-Pad */}
+      <div style={{ position: 'relative', width: 140, height: 140, pointerEvents: 'auto' }}>
+        {[
+          { code: 'KeyW', icon: '▲', top: 0, left: '50%', transform: 'translateX(-50%)' },
+          { code: 'KeyS', icon: '▼', bottom: 0, left: '50%', transform: 'translateX(-50%)' },
+          { code: 'KeyA', icon: '◀', left: 0, top: '50%', transform: 'translateY(-50%)' },
+          { code: 'KeyD', icon: '▶', right: 0, top: '50%', transform: 'translateY(-50%)' },
+        ].map(({ code, icon, ...pos }) => (
+          <button
+            key={code}
+            onTouchStart={() => setKey(code, true)}
+            onTouchEnd={() => setKey(code, false)}
+            onMouseDown={() => setKey(code, true)}
+            onMouseUp={() => setKey(code, false)}
+            style={{
+              position: 'absolute', ...pos,
+              width: 46, height: 46, borderRadius: 10,
+              background: 'rgba(30,111,255,0.4)',
+              border: '2px solid rgba(30,111,255,0.6)',
+              color: 'white', fontSize: 18,
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              cursor: 'pointer', userSelect: 'none',
+            }}
+          >{icon}</button>
+        ))}
+      </div>
+
+      {/* Shoot */}
+      <div style={{ pointerEvents: 'auto', alignSelf: 'flex-end' }}>
+        <button
+          onTouchStart={onShoot}
+          onClick={onShoot}
+          style={{
+            width: 70, height: 70, borderRadius: '50%',
+            background: 'rgba(255,100,0,0.8)',
+            border: '3px solid #ff8c00',
+            color: 'white', fontSize: 28,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            cursor: 'pointer',
+          }}
+        >🔥</button>
+      </div>
+    </div>
+  );
+}
+
+function ResultsScreen({ results, myUID, onReturn }) {
+  const sorted = [...results].sort((a, b) => b.kills - a.kills);
+
+  return (
+    <div style={{
+      position: 'fixed', inset: 0,
+      background: 'rgba(0,0,0,0.9)',
+      backdropFilter: 'blur(10px)',
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      zIndex: 500, animation: 'fadeIn 0.5s ease',
+    }}>
+      <div className="panel" style={{ padding: '32px 40px', width: 'min(500px, 90vw)', textAlign: 'center' }}>
+        <div style={{ fontFamily: 'var(--font-game)', fontSize: 40, color: '#ffd700',
+          textShadow: '0 0 20px rgba(255,215,0,0.6)', marginBottom: 8 }}>
+          ROUND OVER!
+        </div>
+        <div style={{ fontSize: 14, color: 'var(--text-muted)', marginBottom: 24 }}>Final Results</div>
+
+        {sorted.map((player, i) => {
+          const medals = ['🥇', '🥈', '🥉'];
+          const isMe = player.uid === myUID;
+          return (
+            <div key={player.uid} style={{
+              display: 'flex', alignItems: 'center', gap: 16,
+              padding: '12px 16px', marginBottom: 8, borderRadius: 12,
+              background: isMe ? 'rgba(30,111,255,0.2)' : 'rgba(255,255,255,0.05)',
+              border: `2px solid ${isMe ? 'rgba(30,111,255,0.5)' : 'rgba(255,255,255,0.05)'}`,
+              animation: `slideIn 0.3s ease ${i * 0.1}s both`,
+            }}>
+              <span style={{ fontSize: 24, width: 36 }}>{medals[i] || `#${i + 1}`}</span>
+              <span style={{ flex: 1, textAlign: 'left', fontWeight: 800, fontSize: 16, color: isMe ? '#5aafff' : 'white' }}>
+                {player.username} {isMe && '(You)'}
+              </span>
+              <div style={{ textAlign: 'right' }}>
+                <div style={{ fontSize: 18, fontWeight: 900, color: '#ffd700', fontFamily: 'var(--font-game)' }}>
+                  {player.kills || 0} kills
+                </div>
+                <div style={{ fontSize: 12, color: '#00e676' }}>+{(player.kills || 0) * 10} coins</div>
+              </div>
+            </div>
+          );
+        })}
+
+        <button className="btn btn-blue btn-lg" style={{ marginTop: 24, width: '100%' }} onClick={onReturn}>
+          🏁 Return to Lobby
+        </button>
+      </div>
+    </div>
+  );
+}
